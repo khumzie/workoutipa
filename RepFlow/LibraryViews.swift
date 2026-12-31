@@ -4,6 +4,13 @@ import PhotosUI
 import AVKit
 import UniformTypeIdentifiers
 
+private struct PickedVideo: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in PickedVideo(url: received.file) }
+    }
+}
+
 struct ExerciseLibraryView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Exercise.name) private var exercises: [Exercise]
@@ -17,11 +24,12 @@ struct ExerciseLibraryView: View {
     @State private var showCreate = false
     @State private var videoToRemove: Exercise?
     @State private var previewExercise: Exercise?
+    @State private var showTutorial = false
     private var filtered: [Exercise] { exercises.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.category.localizedCaseInsensitiveContains(query) } }
     var body: some View {
         NavigationStack {
             List {
-                if exercises.isEmpty { ContentUnavailableView("Your library starts here", systemImage: "dumbbell", description: Text("Add an exercise, then reuse it across any workout.")) }
+                if exercises.isEmpty { VStack(spacing: 12) { ContentUnavailableView("Your library starts here", systemImage: "dumbbell", description: Text("Add an exercise, then reuse it across any workout.")); Button { showTutorial = true } label: { Label("How to add an exercise", systemImage: "questionmark.circle") }.buttonStyle(.bordered) }.frame(maxWidth: .infinity).listRowBackground(Color.clear) }
                 ForEach(filtered) { exercise in
                     HStack(spacing: 12) {
                         Image(systemName: exercise.kind == .timed ? "timer" : "repeat").font(.headline).foregroundStyle(.mint).frame(width: 38, height: 38).background(.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
@@ -30,12 +38,13 @@ struct ExerciseLibraryView: View {
                         Menu { Button("Attach video from Photos", systemImage: "photo") { selectedExercise = exercise; photoItems = []; showingPhotosPicker = true }; Button("Attach video from Files", systemImage: "folder") { selectedExercise = exercise; importingFiles = true }; if exercise.videoFilename != nil { Button("Remove associated video", systemImage: "trash", role: .destructive) { videoToRemove = exercise } }; Button("Edit exercise", systemImage: "pencil") { editingExercise = exercise }; Button("Delete exercise", systemImage: "trash", role: .destructive) { context.delete(exercise) } } label: { Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.secondary) }
                     }.padding(.vertical, 4)
                 }
-                Section("Video storage") { HStack { Label("Stored on this device", systemImage: "internaldrive"); Spacer(); Text(VideoStorageManager.formatted(VideoStorageManager.totalSize())).foregroundStyle(.secondary) }; Button { importingFiles = true } label: { Label("Import videos from Files", systemImage: "square.and.arrow.down") } }
-            }.navigationTitle("Exercises").searchable(text: $query, prompt: "Find an exercise").toolbar { ToolbarItem(placement: .topBarTrailing) { Button { showCreate = true } label: { Image(systemName: "plus.circle.fill").foregroundStyle(.mint) } } }
+                Section("Video storage") { HStack { Label("Stored on this device", systemImage: "internaldrive"); Spacer(); Text(VideoStorageManager.formatted(VideoStorageManager.totalSize())).foregroundStyle(.secondary) }; Text("After saving an exercise, use its … menu to attach a demonstration from Photos or Files.").font(.footnote).foregroundStyle(.secondary) }
+            }.navigationTitle("Exercises").searchable(text: $query, prompt: "Find an exercise").toolbar { ToolbarItem(placement: .topBarLeading) { Button { showTutorial = true } label: { Image(systemName: "questionmark.circle").foregroundStyle(.mint) }.accessibilityLabel("How to add an exercise") }; ToolbarItem(placement: .topBarTrailing) { Button { showCreate = true } label: { Image(systemName: "plus.circle.fill").foregroundStyle(.mint) }.accessibilityLabel("Add exercise") } }
                 .photosPicker(isPresented: $showingPhotosPicker, selection: $photoItems, maxSelectionCount: 1, matching: .videos)
                 .onChange(of: photoItems) { _, items in if !items.isEmpty { Task { await importPhotos(items) } } }
                 .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importFiles(result) }
                 .sheet(isPresented: $showCreate) { ExerciseFormView { context.insert($0) } }
+                .sheet(isPresented: $showTutorial) { AddExerciseTutorialView { showTutorial = false; showCreate = true } }
                 .sheet(item: $editingExercise) { exercise in ExerciseFormView(exercise: exercise, onSave: { _ in }) }
                 .sheet(item: $previewExercise) { exercise in if let url = VideoStorageManager.url(for: exercise.videoFilename) { VideoPreviewView(url: url, title: exercise.name) } else { ContentUnavailableView("Video unavailable", systemImage: "video.slash") } }
                 .confirmationDialog("Remove this imported video?", isPresented: Binding(get: { videoToRemove != nil }, set: { if !$0 { videoToRemove = nil } }), titleVisibility: .visible) { Button("Remove video", role: .destructive) { removeVideo() }; Button("Cancel", role: .cancel) { videoToRemove = nil } } message: { Text("This deletes RepFlow's stored copy. It does not affect the original in Photos or Files.") }
@@ -44,7 +53,7 @@ struct ExerciseLibraryView: View {
     }
     @MainActor private func importPhotos(_ items: [PhotosPickerItem]) async {
         guard let exercise = selectedExercise else { return }; var copied = 0
-        for item in items { do { if let data = try await item.loadTransferable(type: Data.self) { let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov"); try data.write(to: temp); exercise.videoFilename = try VideoStorageManager.importVideo(from: temp); try? FileManager.default.removeItem(at: temp); copied += 1 } } catch { alert = error.localizedDescription } }
+        for item in items { do { if let picked = try await item.loadTransferable(type: PickedVideo.self) { exercise.videoFilename = try VideoStorageManager.importVideo(from: picked.url); copied += 1 } } catch { alert = error.localizedDescription } }
         if copied > 0 { try? context.save(); alert = "Imported \(copied) video(s). The selected exercise uses the last one." }; selectedExercise = nil
     }
     private func importFiles(_ result: Result<[URL], Error>) {
@@ -64,6 +73,52 @@ private struct VideoPreviewView: View {
     let url: URL
     let title: String
     var body: some View { NavigationStack { VideoPlayer(player: AVPlayer(url: url)).navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } } }
+}
+
+private struct AddExerciseTutorialView: View {
+    @Environment(\.dismiss) private var dismiss
+    let onAddExercise: () -> Void
+
+    private let steps: [(String, String, String)] = [
+        ("1", "Start with +", "Open Exercises and tap the + button. You can also add an exercise while editing a workout routine."),
+        ("2", "Describe the exercise", "Give it a name and category, choose repetitions or timed, then set the default reps or duration and rest. Equipment and notes are optional."),
+        ("3", "Add a demo video (optional)", "Save the exercise, then tap its … menu. Choose Attach video from Photos to pick a clip directly from your library—even if it isn’t in Files—or choose Attach video from Files. RepFlow keeps its own copy."),
+        ("4", "Use it in a workout", "Add the saved exercise to a routine. Its defaults are filled in for you and can be adjusted for that routine.")
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Build your exercise library once, then reuse exercises in any routine.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    ForEach(steps.indices, id: \.self) { index in
+                        let (number, title, detail) = steps[index]
+                        HStack(alignment: .top, spacing: 14) {
+                            Text(number).font(.headline).foregroundStyle(.mint)
+                                .frame(width: 34, height: 34)
+                                .background(.mint.opacity(0.12), in: Circle())
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(title).font(.headline)
+                                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: onAddExercise)
+                    } label: {
+                        Label("Add an exercise", systemImage: "plus.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).tint(.mint)
+                }.padding()
+            }
+            .navigationTitle("Adding an exercise")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
 }
 
 private struct ExerciseFormView: View {
