@@ -82,7 +82,7 @@ private struct AddExerciseTutorialView: View {
     private let steps: [(String, String, String)] = [
         ("1", "Start with +", "Open Exercises and tap the + button. You can also add an exercise while editing a workout routine."),
         ("2", "Describe the exercise", "Give it a name and category, choose repetitions or timed, then set the default reps or duration and rest. Equipment and notes are optional."),
-        ("3", "Add a demo video (optional)", "Save the exercise, then tap its … menu. Choose Attach video from Photos to pick a clip directly from your library—even if it isn’t in Files—or choose Attach video from Files. RepFlow keeps its own copy."),
+        ("3", "Add a demo video (optional)", "While creating the exercise, choose a clip directly from Photos—even if it isn’t in Files—or choose one from Files. RepFlow keeps its own copy."),
         ("4", "Use it in a workout", "Add the saved exercise to a routine. Its defaults are filled in for you and can be adjusted for that routine.")
     ]
 
@@ -133,14 +133,67 @@ private struct ExerciseFormView: View {
     @State private var rest: Int
     @State private var equipment: String
     @State private var description: String
+    @State private var videoFilename: String?
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showingPhotosPicker = false
+    @State private var importingFiles = false
+    @State private var videoError: String?
     init(exercise: Exercise? = nil, onSave: @escaping (Exercise) -> Void) {
         let value = exercise ?? Exercise(name: "", category: "Custom")
         _exercise = Bindable(wrappedValue: value); self.onSave = onSave
         _name = State(initialValue: exercise?.name ?? ""); _category = State(initialValue: exercise?.category ?? "Custom"); _kind = State(initialValue: exercise?.kind ?? .repetitions)
         _reps = State(initialValue: exercise?.defaultRepetitions ?? 10); _duration = State(initialValue: exercise?.defaultDuration ?? 45); _rest = State(initialValue: exercise?.defaultRest ?? 60)
         _equipment = State(initialValue: exercise?.equipment ?? ""); _description = State(initialValue: exercise?.descriptionText ?? "")
+        _videoFilename = State(initialValue: exercise?.videoFilename)
     }
-    var body: some View { NavigationStack { Form { TextField("Name", text: $name); TextField("Category", text: $category); Picker("Type", selection: $kind) { ForEach(ExerciseKind.allCases) { Text($0.rawValue).tag($0) } }; if kind == .timed { Stepper("Duration · \(duration)s", value: $duration, in: 1...3600, step: 5) } else { Stepper("Default reps · \(reps)", value: $reps, in: 1...500) }; Stepper("Default rest · \(rest)s", value: $rest, in: 0...600, step: 5); TextField("Equipment (optional)", text: $equipment); TextField("Notes (optional)", text: $description, axis: .vertical) }.navigationTitle(name.isEmpty ? "New Exercise" : name).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { exercise.name = name; exercise.category = category; exercise.kind = kind; exercise.defaultRepetitions = reps; exercise.defaultDuration = duration; exercise.defaultRest = rest; exercise.equipment = equipment; exercise.descriptionText = description; onSave(exercise); dismiss() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } } } }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Exercise") {
+                    TextField("Name", text: $name)
+                    TextField("Category", text: $category)
+                    Picker("Type", selection: $kind) { ForEach(ExerciseKind.allCases) { Text($0.rawValue).tag($0) } }
+                    if kind == .timed { Stepper("Duration · \(duration)s", value: $duration, in: 1...3600, step: 5) }
+                    else { Stepper("Default reps · \(reps)", value: $reps, in: 1...500) }
+                    Stepper("Default rest · \(rest)s", value: $rest, in: 0...600, step: 5)
+                    TextField("Equipment (optional)", text: $equipment)
+                    TextField("Notes (optional)", text: $description, axis: .vertical)
+                }
+                Section("Demonstration video (optional)") {
+                    if let videoFilename { Label("Video attached · \(VideoStorageManager.formatted(VideoStorageManager.size(of: videoFilename)))", systemImage: "checkmark.circle.fill").foregroundStyle(.mint) }
+                    Button { photoItems = []; showingPhotosPicker = true } label: { Label("Choose from Photos", systemImage: "photo") }
+                    Button { importingFiles = true } label: { Label("Choose from Files", systemImage: "folder") }
+                    if videoFilename != nil { Button("Remove video", systemImage: "trash", role: .destructive) { videoFilename = nil } }
+                    Text("Choose a video directly from Photos or Files. RepFlow keeps a copy for playback.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle(name.isEmpty ? "New Exercise" : name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        exercise.name = name; exercise.category = category; exercise.kind = kind
+                        exercise.defaultRepetitions = reps; exercise.defaultDuration = duration; exercise.defaultRest = rest
+                        exercise.equipment = equipment; exercise.descriptionText = description; exercise.videoFilename = videoFilename
+                        onSave(exercise); dismiss()
+                    }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .photosPicker(isPresented: $showingPhotosPicker, selection: $photoItems, maxSelectionCount: 1, matching: .videos)
+            .onChange(of: photoItems) { _, items in if !items.isEmpty { Task { await importPhotos(items) } } }
+            .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importFiles(result) }
+            .alert("Video import", isPresented: Binding(get: { videoError != nil }, set: { if !$0 { videoError = nil } })) { Button("OK", role: .cancel) { videoError = nil } } message: { Text(videoError ?? "") }
+        }
+    }
+    @MainActor private func importPhotos(_ items: [PhotosPickerItem]) async {
+        guard let item = items.first else { return }
+        do { if let picked = try await item.loadTransferable(type: PickedVideo.self) { videoFilename = try VideoStorageManager.importVideo(from: picked.url) } }
+        catch { videoError = error.localizedDescription }
+    }
+    private func importFiles(_ result: Result<[URL], Error>) {
+        do { guard let url = try result.get().first else { return }; videoFilename = try VideoStorageManager.importVideo(from: url) }
+        catch { videoError = error.localizedDescription }
+    }
 }
 
 struct HistoryView: View {
@@ -156,7 +209,7 @@ struct HistoryView: View {
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
-    @AppStorage("repflow.autoStartTimers") private var autoStartTimers = false
+    @AppStorage("repflow.autoStartTimers") private var autoStartTimers = true
     @AppStorage("repflow.autoAdvanceTimer") private var autoAdvanceTimer = true
     @AppStorage("repflow.defaultRest") private var defaultRest = 60.0
     @Query private var routines: [Routine]
