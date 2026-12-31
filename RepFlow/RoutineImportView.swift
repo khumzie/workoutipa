@@ -43,7 +43,7 @@ struct RoutineImportView: View {
             try VNImageRequestHandler(cgImage: image).perform([request])
             text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
             preview()
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
     private func save(_ routines: [ParsedRoutine]) {
         for parsedRoutine in routines {
