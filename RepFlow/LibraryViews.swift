@@ -100,6 +100,7 @@ struct HistoryView: View {
 }
 
 struct SettingsView: View {
+    @Environment(\.modelContext) private var context
     @AppStorage("repflow.autoStartTimers") private var autoStartTimers = false
     @AppStorage("repflow.autoAdvanceTimer") private var autoAdvanceTimer = true
     @AppStorage("repflow.defaultRest") private var defaultRest = 60.0
