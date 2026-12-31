@@ -1,0 +1,94 @@
+import Foundation
+import SwiftData
+
+enum ExerciseKind: String, Codable, CaseIterable, Identifiable {
+    case repetitions = "Repetitions"
+    case timed = "Timed"
+    var id: String { rawValue }
+}
+
+@Model
+final class Routine {
+    var id: UUID
+    var name: String
+    var weekday: Int
+    var isRestDay: Bool
+    var createdAt: Date
+    @Relationship(deleteRule: .cascade, inverse: \RoutineExercise.routine) var items: [RoutineExercise]
+
+    init(name: String, weekday: Int = Calendar.current.component(.weekday, from: .now), isRestDay: Bool = false) {
+        id = UUID(); self.name = name; self.weekday = weekday; self.isRestDay = isRestDay
+        createdAt = .now; items = []
+    }
+}
+
+@Model
+final class Exercise {
+    var id: UUID
+    var name: String
+    var category: String
+    var kindRaw: String
+    var defaultRepetitions: Int
+    var defaultDuration: Int
+    var defaultRest: Int
+    var equipment: String
+    var descriptionText: String
+    var videoFilename: String?
+    @Relationship(deleteRule: .nullify, inverse: \RoutineExercise.exercise) var routineUses: [RoutineExercise]
+
+    var kind: ExerciseKind { get { ExerciseKind(rawValue: kindRaw) ?? .repetitions } set { kindRaw = newValue.rawValue } }
+    init(name: String, category: String = "Custom", kind: ExerciseKind = .repetitions, repetitions: Int = 10, duration: Int = 45, rest: Int = 60, equipment: String = "", description: String = "", videoFilename: String? = nil) {
+        id = UUID(); self.name = name; self.category = category; kindRaw = kind.rawValue
+        defaultRepetitions = repetitions; defaultDuration = duration; defaultRest = rest
+        self.equipment = equipment; descriptionText = description; self.videoFilename = videoFilename; routineUses = []
+    }
+}
+
+@Model
+final class RoutineExercise {
+    var id: UUID
+    var order: Int
+    var sets: Int
+    var repetitions: Int
+    var duration: Int
+    var rest: Int
+    var routine: Routine?
+    var exercise: Exercise?
+    init(exercise: Exercise, order: Int, sets: Int? = nil, repetitions: Int? = nil, duration: Int? = nil, rest: Int? = nil) {
+        id = UUID(); self.exercise = exercise; self.order = order
+        self.sets = max(1, sets ?? 3); self.repetitions = max(1, repetitions ?? exercise.defaultRepetitions)
+        self.duration = max(1, duration ?? exercise.defaultDuration); self.rest = max(0, rest ?? exercise.defaultRest)
+    }
+}
+
+@Model
+final class WorkoutSession {
+    var id: UUID
+    var routineName: String
+    var startedAt: Date
+    var endedAt: Date
+    var completedSets: Int
+    var completedExercises: Int
+    var skippedExercises: Int
+    var repetitions: Int
+    init(routineName: String, startedAt: Date, endedAt: Date, completedSets: Int, completedExercises: Int, skippedExercises: Int, repetitions: Int) {
+        id = UUID(); self.routineName = routineName; self.startedAt = startedAt; self.endedAt = endedAt
+        self.completedSets = completedSets; self.completedExercises = completedExercises; self.skippedExercises = skippedExercises; self.repetitions = repetitions
+    }
+}
+
+struct ParsedExercise: Identifiable {
+    let id = UUID()
+    var name: String
+    var kind: ExerciseKind
+    var sets: Int
+    var repetitions: Int
+    var duration: Int
+}
+
+struct ParsedRoutine: Identifiable {
+    let id = UUID()
+    var name: String
+    var weekday: Int
+    var exercises: [ParsedExercise]
+}
