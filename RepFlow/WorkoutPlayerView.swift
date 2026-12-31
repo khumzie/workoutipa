@@ -57,7 +57,7 @@ struct WorkoutPlayerView: View {
                 Group {
                     if let player = video.player { VideoPlayer(player: player).disabled(true) }
                     else { ZStack { RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.12, green: 0.19, blue: 0.18)); Image(systemName: "figure.strengthtraining.traditional").font(.system(size: 70, weight: .ultraLight)).foregroundStyle(.white.opacity(0.25)) } }
-                }.frame(height: min(geometry.size.height * (mode == .rest ? 0.25 : 0.34), mode == .rest ? 210 : 285)).clipShape(RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.12), lineWidth: 1))
+                }.frame(height: max(180, (geometry.size.height - (mode == .rest ? 400 : 200)) * 0.8)).clipShape(RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.12), lineWidth: 1))
                 if mode == .rest { restPanel }
                 else if let next = upNextDescription { Label("NEXT: \(next)", systemImage: "arrow.right").font(.caption.bold()).foregroundStyle(.white.opacity(0.72)).lineLimit(1) }
                 Spacer(minLength: 0)
