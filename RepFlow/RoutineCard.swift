@@ -14,7 +14,7 @@ struct RoutineCard: View {
             }
             if !routine.isRestDay && !routine.items.isEmpty { Button { showPlayer = true } label: { Label("Start workout", systemImage: "play.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14) }.buttonStyle(.borderedProminent).tint(RepFlowStyle.accent).foregroundStyle(.black) }
             else if routine.isRestDay { Label("Recovery is part of the plan", systemImage: "bed.double.fill").font(.caption).foregroundStyle(.secondary) }
-        }.sheet(isPresented: $showEditor) { RoutineEditorView(routine: routine) }.fullScreenCover(isPresented: $showPlayer) { WorkoutPlayerView(routine: routine) }
+        }.sheet(isPresented: $showEditor) { RoutineEditorView(routine: routine) }.fullScreenCover(isPresented: $showPlayer) { WorkoutPlayerView(routine: routine, onDone: { showPlayer = false }) }
     }
     private var estimatedMinutes: Int { max(1, routine.items.reduce(0) { $0 + ($1.sets * ($1.exercise?.kind == .timed ? $1.duration : 35 + $1.rest)) } / 60) }
     private func duplicate() {

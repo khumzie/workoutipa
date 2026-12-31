@@ -6,6 +6,7 @@ struct WorkoutPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Bindable var routine: Routine
+    var onDone: () -> Void = {}
     @StateObject private var video = LoopingVideoPlayer()
     @State private var exerciseIndex = 0
     @State private var setIndex = 1
@@ -36,6 +37,7 @@ struct WorkoutPlayerView: View {
             else { ContentUnavailableView("Workout is empty", systemImage: "dumbbell", description: Text("Add exercises before starting.")) }
         }.statusBarHidden().task { if remainingAtPause == 0 { remainingAtPause = TimeInterval(item?.duration ?? 0) }; video.load(exercise?.videoFilename); if autoStartTimers && isTimed { startTimer() } }
             .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(0.25)); now = .now; if mode == .exercise && isTimed && timerStarted != nil && remaining <= 0 { timerStarted = nil; if autoAdvanceTimer { completeSet() } }; if mode == .rest && timerStarted != nil && remaining <= 0 { endRest() } } }
+            .onChange(of: finished) { _, isFinished in if isFinished { saveSession() } }
             .onDisappear { video.pause() }
     }
     @ViewBuilder private func player(_ item: RoutineExercise, _ exercise: Exercise) -> some View {
@@ -79,7 +81,7 @@ struct WorkoutPlayerView: View {
         VStack(spacing: 12) { Text("REST").font(.caption.weight(.heavy)).tracking(3).foregroundStyle(RepFlowStyle.accent); Text(timeString(Int(remaining.rounded(.up)))).font(.system(size: 58, weight: .bold, design: .rounded)).monospacedDigit(); if let next = upNextDescription { Text("UP NEXT · \(next)").font(.caption.bold()).foregroundStyle(.secondary) }; HStack { Button("− 15s") { remainingAtPause = max(0, remaining + 15) }; Button("+ 15s") { remainingAtPause = remaining + 15 } }.buttonStyle(.bordered).tint(.white); Button(timerStarted == nil ? "Resume rest" : "Pause rest") { if timerStarted == nil { startTimer() } else { remainingAtPause = remaining; timerStarted = nil } }.buttonStyle(.borderedProminent).tint(RepFlowStyle.accent).foregroundStyle(.black) }.padding(14).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
     }
     private var completionView: some View {
-        VStack(spacing: 18) { Spacer(); Image(systemName: "checkmark.circle.fill").font(.system(size: 78)).foregroundStyle(RepFlowStyle.accent); Text("Workout complete").font(.largeTitle.bold()); Text(routine.name).font(.title3).foregroundStyle(.secondary); ContentCard { metric("Sets completed", "\(completedSets)"); metric("Exercises", "\(completedExercises)"); metric("Repetitions", "\(repetitions)"); metric("Duration", timeString(Int(Date.now.timeIntervalSince(startedAt)))) }; Spacer(); Button("Done") { dismiss() }.font(.headline).frame(maxWidth: .infinity).padding().background(RepFlowStyle.accent, in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(.black) }.padding(24).task { saveSession() }
+        VStack(spacing: 18) { Spacer(); Image(systemName: "checkmark.circle.fill").font(.system(size: 78)).foregroundStyle(RepFlowStyle.accent); Text("Workout complete").font(.largeTitle.bold()); Text(routine.name).font(.title3).foregroundStyle(.secondary); ContentCard { metric("Sets completed", "\(completedSets)"); metric("Exercises", "\(completedExercises)"); metric("Repetitions", "\(repetitions)"); metric("Duration", timeString(Int(Date.now.timeIntervalSince(startedAt)))) }; Spacer(); Button { onDone(); dismiss() } label: { Text("Done").font(.headline).frame(maxWidth: .infinity).padding().background(RepFlowStyle.accent, in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(.black).contentShape(RoundedRectangle(cornerRadius: 16)) }.buttonStyle(.plain).accessibilityLabel("Done") }.padding(24)
     }
     private func metric(_ name: String, _ value: String) -> some View { HStack { Text(name).foregroundStyle(.secondary); Spacer(); Text(value).bold() } }
     private func startTimer() { timerStarted = .now }
