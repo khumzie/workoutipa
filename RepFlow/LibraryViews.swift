@@ -54,12 +54,14 @@ struct ExerciseLibraryView: View {
     }
     @MainActor private func importPhotos(_ items: [PhotosPickerItem]) async {
         guard let item = items.first else { return }
-        do { if let picked = try await item.loadTransferable(type: PickedVideo.self) { try stageLibraryVideo(picked.url) } }
+        do { if let picked = try await item.loadTransferable(type: PickedVideo.self) { try await stageLibraryVideo(picked.url) } }
         catch { alert = error.localizedDescription }
     }
     private func importFiles(_ result: Result<[URL], Error>) {
-        do { let urls = try result.get(); guard let url = urls.first else { return }; try stageLibraryVideo(url) }
-        catch { alert = error.localizedDescription }
+        Task { @MainActor in
+            do { let urls = try result.get(); guard let url = urls.first else { return }; try await stageLibraryVideo(url) }
+            catch { alert = error.localizedDescription }
+        }
     }
     private func removeVideo() {
         guard let exercise = videoToRemove else { return }; let filename = exercise.videoFilename
@@ -68,12 +70,13 @@ struct ExerciseLibraryView: View {
         try? context.save(); videoToRemove = nil
     }
 
-    private func stageLibraryVideo(_ source: URL) throws {
+    @MainActor private func stageLibraryVideo(_ source: URL) async throws {
         let filename = try VideoStorageManager.importVideo(from: source)
         guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
-        let duration = CMTimeGetSeconds(AVURLAsset(url: url).duration)
-        guard duration.isFinite, duration > 0.2 else { VideoStorageManager.delete(filename); throw VideoStorageError.trimFailed }
-        stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+        do {
+            let duration = try await VideoStorageManager.duration(of: url)
+            stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+        } catch { VideoStorageManager.delete(filename); throw error }
     }
 
     private func saveLibraryVideoTrim(start: Double, end: Double) {
@@ -239,20 +242,23 @@ private struct ExerciseFormView: View {
     }
     @MainActor private func importPhotos(_ items: [PhotosPickerItem]) async {
         guard let item = items.first else { return }
-        do { if let picked = try await item.loadTransferable(type: PickedVideo.self) { try stageVideo(from: picked.url) } }
+        do { if let picked = try await item.loadTransferable(type: PickedVideo.self) { try await stageVideo(from: picked.url) } }
         catch { videoError = error.localizedDescription }
     }
     private func importFiles(_ result: Result<[URL], Error>) {
-        do { guard let url = try result.get().first else { return }; try stageVideo(from: url) }
-        catch { videoError = error.localizedDescription }
+        Task { @MainActor in
+            do { guard let url = try result.get().first else { return }; try await stageVideo(from: url) }
+            catch { videoError = error.localizedDescription }
+        }
     }
 
-    private func stageVideo(from source: URL) throws {
+    @MainActor private func stageVideo(from source: URL) async throws {
         let filename = try VideoStorageManager.importVideo(from: source)
         guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
-        let seconds = CMTimeGetSeconds(AVURLAsset(url: url).duration)
-        guard seconds.isFinite, seconds > 0.2 else { VideoStorageManager.delete(filename); throw VideoStorageError.trimFailed }
-        stagedVideoFilename = filename; stagedVideoDuration = seconds; showingVideoTrim = true
+        do {
+            let seconds = try await VideoStorageManager.duration(of: url)
+            stagedVideoFilename = filename; stagedVideoDuration = seconds; showingVideoTrim = true
+        } catch { VideoStorageManager.delete(filename); throw error }
     }
 
     private func saveVideoTrim(start: Double, end: Double) {

@@ -40,10 +40,17 @@ enum VideoStorageManager {
         return name
     }
 
+    static func duration(of url: URL) async throws -> Double {
+        let asset = AVURLAsset(url: url)
+        let seconds = CMTimeGetSeconds(try await asset.load(.duration))
+        guard seconds.isFinite, seconds > 0.2 else { throw VideoStorageError.trimFailed }
+        return seconds
+    }
+
     @discardableResult static func trimVideo(filename: String, start: Double, end: Double) async throws -> String {
         guard let source = url(for: filename) else { throw VideoStorageError.copyFailed }
         let asset = AVURLAsset(url: source)
-        let duration = CMTimeGetSeconds(asset.duration)
+        let duration = try await Self.duration(of: source)
         guard duration.isFinite, start >= 0, end > start, end <= duration + 0.05,
               let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
             throw VideoStorageError.trimFailed

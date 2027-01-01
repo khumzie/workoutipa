@@ -62,21 +62,24 @@ struct RoutineEditorView: View {
     private func requestVideoFromFiles(_ exercise: Exercise) { selectedVideoExercise = exercise; showingVideoFiles = true }
 
     @MainActor private func importRoutinePhoto(_ item: PhotosPickerItem) async {
-        do { guard let picked = try await item.loadTransferable(type: PickedVideo.self) else { return }; try stageRoutineVideo(picked.url) }
+        do { guard let picked = try await item.loadTransferable(type: PickedVideo.self) else { return }; try await stageRoutineVideo(picked.url) }
         catch { videoError = error.localizedDescription }
     }
 
     private func importRoutineFile(_ result: Result<[URL], Error>) {
-        do { guard let url = try result.get().first else { return }; try stageRoutineVideo(url) }
-        catch { videoError = error.localizedDescription }
+        Task { @MainActor in
+            do { guard let url = try result.get().first else { return }; try await stageRoutineVideo(url) }
+            catch { videoError = error.localizedDescription }
+        }
     }
 
-    private func stageRoutineVideo(_ source: URL) throws {
+    @MainActor private func stageRoutineVideo(_ source: URL) async throws {
         let filename = try VideoStorageManager.importVideo(from: source)
         guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
-        let duration = CMTimeGetSeconds(AVURLAsset(url: url).duration)
-        guard duration.isFinite, duration > 0.2 else { VideoStorageManager.delete(filename); throw VideoStorageError.trimFailed }
-        stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+        do {
+            let duration = try await VideoStorageManager.duration(of: url)
+            stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+        } catch { VideoStorageManager.delete(filename); throw error }
     }
 
     private func saveRoutineVideoTrim(start: Double, end: Double) {
