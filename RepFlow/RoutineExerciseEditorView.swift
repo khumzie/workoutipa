@@ -1,21 +1,13 @@
 import SwiftUI
 import SwiftData
-import PhotosUI
 import AVKit
-import UniformTypeIdentifiers
 
 struct RoutineExerciseEditorView: View {
-    @Environment(\.modelContext) private var context
     @Bindable var item: RoutineExercise
     let onDelete: () -> Void
+    let onChoosePhotos: (Exercise) -> Void
+    let onChooseFiles: (Exercise) -> Void
     @State private var expanded = false
-    @State private var selectedPhoto: PhotosPickerItem?
-    @State private var showPhotos = false
-    @State private var showFiles = false
-    @State private var stagedFilename: String?
-    @State private var stagedDuration = 0.0
-    @State private var showTrimmer = false
-    @State private var videoError: String?
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
@@ -28,12 +20,12 @@ struct RoutineExerciseEditorView: View {
                     Label("Demo video attached · \(VideoStorageManager.formatted(VideoStorageManager.size(of: filename)))", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.mint)
                 }
-                Menu {
-                    Button(exercise.videoFilename == nil ? "Add video from Photos" : "Replace video from Photos", systemImage: "photo") { selectedPhoto = nil; showPhotos = true }
-                    Button(exercise.videoFilename == nil ? "Add video from Files" : "Replace video from Files", systemImage: "folder") { showFiles = true }
-                } label: {
-                    Label(exercise.videoFilename == nil ? "Add demo video" : "Change demo video", systemImage: "video.badge.plus")
-                }
+                Button { onChoosePhotos(exercise) } label: {
+                    Label(exercise.videoFilename == nil ? "Add demo video from Photos" : "Replace demo video from Photos", systemImage: "photo")
+                }.buttonStyle(.borderless)
+                Button { onChooseFiles(exercise) } label: {
+                    Label(exercise.videoFilename == nil ? "Add demo video from Files" : "Replace demo video from Files", systemImage: "folder")
+                }.buttonStyle(.borderless)
                 Text("Choose the start and end of the demo loop after selecting a clip.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -49,69 +41,10 @@ struct RoutineExerciseEditorView: View {
                 Text("\(item.sets) sets").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .photosPicker(isPresented: $showPhotos, selection: $selectedPhoto, matching: .videos)
-        .onChange(of: selectedPhoto) { _, selection in if let selection { Task { await importPhoto(selection) } } }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importFile(result) }
-        .sheet(isPresented: $showTrimmer) {
-            if let stagedFilename, stagedDuration > 0.2 {
-                VideoTrimSheet(filename: stagedFilename, duration: stagedDuration, onSave: saveTrim, onCancel: discardStagedVideo)
-            } else {
-                ContentUnavailableView("Video unavailable", systemImage: "video.slash")
-            }
-        }
-        .alert("Video import", isPresented: Binding(get: { videoError != nil }, set: { if !$0 { videoError = nil } })) {
-            Button("OK", role: .cancel) { videoError = nil }
-        } message: { Text(videoError ?? "") }
-    }
-
-    @MainActor private func importPhoto(_ item: PhotosPickerItem) async {
-        do {
-            guard let picked = try await item.loadTransferable(type: PickedVideo.self) else { return }
-            try stage(picked.url)
-        } catch { videoError = error.localizedDescription }
-    }
-
-    private func importFile(_ result: Result<[URL], Error>) {
-        do { guard let url = try result.get().first else { return }; try stage(url) }
-        catch { videoError = error.localizedDescription }
-    }
-
-    private func stage(_ source: URL) throws {
-        let filename = try VideoStorageManager.importVideo(from: source)
-        guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
-        let seconds = CMTimeGetSeconds(AVURLAsset(url: url).duration)
-        guard seconds.isFinite, seconds > 0.2 else { VideoStorageManager.delete(filename); throw VideoStorageError.trimFailed }
-        stagedFilename = filename
-        stagedDuration = seconds
-        showTrimmer = true
-    }
-
-    private func saveTrim(start: Double, end: Double) {
-        guard let stagedFilename, let exercise = item.exercise else { return }
-        Task { @MainActor in
-            do {
-                let trimmed = try await VideoStorageManager.trimVideo(filename: stagedFilename, start: start, end: end)
-                let previous = exercise.videoFilename
-                exercise.videoFilename = trimmed
-                try context.save()
-                if previous != nil && !((try? context.fetch(FetchDescriptor<Exercise>())) ?? []).contains(where: { $0.id != exercise.id && $0.videoFilename == previous }) {
-                    VideoStorageManager.delete(previous)
-                }
-                VideoStorageManager.delete(stagedFilename)
-                self.stagedFilename = nil
-                showTrimmer = false
-            } catch { videoError = error.localizedDescription }
-        }
-    }
-
-    private func discardStagedVideo() {
-        if let stagedFilename { VideoStorageManager.delete(stagedFilename) }
-        stagedFilename = nil
-        showTrimmer = false
     }
 }
 
-private struct VideoTrimSheet: View {
+struct VideoTrimSheet: View {
     @Environment(\.dismiss) private var dismiss
     let filename: String
     let duration: Double

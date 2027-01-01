@@ -1,5 +1,8 @@
 import SwiftUI
 import SwiftData
+import PhotosUI
+import UniformTypeIdentifiers
+import AVFoundation
 
 struct RoutineEditorView: View {
     @Environment(\.dismiss) private var dismiss
@@ -10,6 +13,14 @@ struct RoutineEditorView: View {
     @State private var isRestDay: Bool
     @State private var items: [RoutineExercise]
     @State private var showingAdd = false
+    @State private var selectedVideoExercise: Exercise?
+    @State private var photoVideo: PhotosPickerItem?
+    @State private var showingVideoPhotos = false
+    @State private var showingVideoFiles = false
+    @State private var stagedVideoFilename: String?
+    @State private var stagedVideoDuration = 0.0
+    @State private var showingVideoTrim = false
+    @State private var videoError: String?
     private let existing: Routine?
     init(routine: Routine? = nil, weekday: Int = Calendar.current.component(.weekday, from: .now)) {
         existing = routine; _name = State(initialValue: routine?.name ?? "New Workout"); _weekday = State(initialValue: routine?.weekday ?? weekday)
@@ -21,7 +32,10 @@ struct RoutineEditorView: View {
                 Section("Workout") { TextField("Workout name", text: $name); Picker("Day", selection: $weekday) { ForEach(1...7, id: \.self) { Text(Calendar.current.weekdaySymbols[$0 - 1]).tag($0) } }; Toggle("Rest day", isOn: $isRestDay) }
                 if !isRestDay {
                     Section("Exercises") {
-                        ForEach(items) { item in RoutineExerciseEditorView(item: item, onDelete: { items.removeAll { $0.id == item.id } }) }
+                        ForEach(items) { item in
+                            RoutineExerciseEditorView(item: item, onDelete: { items.removeAll { $0.id == item.id } },
+                                onChoosePhotos: requestVideoFromPhotos, onChooseFiles: requestVideoFromFiles)
+                        }
                             .onMove { items.move(fromOffsets: $0, toOffset: $1) }
                         Button { showingAdd = true } label: { Label("Add exercise", systemImage: "plus.circle.fill") }
                     }
@@ -30,9 +44,58 @@ struct RoutineEditorView: View {
             }.navigationTitle(existing == nil ? "New Workout" : "Edit Workout").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }; ToolbarItem(placement: .topBarLeading) { if !isRestDay && !items.isEmpty { EditButton() } } }
                 .sheet(isPresented: $showingAdd) { AddExerciseSheet(library: library, onSelect: add, onCreate: create) }
+                .photosPicker(isPresented: $showingVideoPhotos, selection: $photoVideo, matching: .videos)
+                .onChange(of: photoVideo) { _, selection in if let selection { Task { await importRoutinePhoto(selection) } } }
+                .fileImporter(isPresented: $showingVideoFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importRoutineFile(result) }
+                .sheet(isPresented: $showingVideoTrim) {
+                    if let stagedVideoFilename, stagedVideoDuration > 0.2 {
+                        VideoTrimSheet(filename: stagedVideoFilename, duration: stagedVideoDuration, onSave: saveRoutineVideoTrim, onCancel: discardRoutineVideo)
+                    } else { ContentUnavailableView("Video unavailable", systemImage: "video.slash") }
+                }
+                .alert("Video import", isPresented: Binding(get: { videoError != nil }, set: { if !$0 { videoError = nil } })) {
+                    Button("OK", role: .cancel) { videoError = nil }
+                } message: { Text(videoError ?? "") }
         }
     }
     private func add(_ exercise: Exercise) { items.append(RoutineExercise(exercise: exercise, order: items.count)) }
+    private func requestVideoFromPhotos(_ exercise: Exercise) { selectedVideoExercise = exercise; photoVideo = nil; showingVideoPhotos = true }
+    private func requestVideoFromFiles(_ exercise: Exercise) { selectedVideoExercise = exercise; showingVideoFiles = true }
+
+    @MainActor private func importRoutinePhoto(_ item: PhotosPickerItem) async {
+        do { guard let picked = try await item.loadTransferable(type: PickedVideo.self) else { return }; try stageRoutineVideo(picked.url) }
+        catch { videoError = error.localizedDescription }
+    }
+
+    private func importRoutineFile(_ result: Result<[URL], Error>) {
+        do { guard let url = try result.get().first else { return }; try stageRoutineVideo(url) }
+        catch { videoError = error.localizedDescription }
+    }
+
+    private func stageRoutineVideo(_ source: URL) throws {
+        let filename = try VideoStorageManager.importVideo(from: source)
+        guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
+        let duration = CMTimeGetSeconds(AVURLAsset(url: url).duration)
+        guard duration.isFinite, duration > 0.2 else { VideoStorageManager.delete(filename); throw VideoStorageError.trimFailed }
+        stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+    }
+
+    private func saveRoutineVideoTrim(start: Double, end: Double) {
+        guard let stagedVideoFilename, let exercise = selectedVideoExercise else { return }
+        Task { @MainActor in
+            do {
+                let trimmed = try await VideoStorageManager.trimVideo(filename: stagedVideoFilename, start: start, end: end)
+                exercise.videoFilename = trimmed
+                try context.save()
+                VideoStorageManager.delete(stagedVideoFilename)
+                self.stagedVideoFilename = nil; selectedVideoExercise = nil; showingVideoTrim = false
+            } catch { videoError = error.localizedDescription }
+        }
+    }
+
+    private func discardRoutineVideo() {
+        if let stagedVideoFilename { VideoStorageManager.delete(stagedVideoFilename) }
+        stagedVideoFilename = nil; selectedVideoExercise = nil; showingVideoTrim = false
+    }
     private func create(_ name: String, _ kind: ExerciseKind) {
         let cleaned = ExerciseNameMatcher.cleaned(name)
         if let match = library.first(where: { ExerciseNameMatcher.key($0.name) == ExerciseNameMatcher.key(cleaned) }) { add(match); return }
