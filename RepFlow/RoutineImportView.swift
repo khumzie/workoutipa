@@ -5,6 +5,20 @@ import Vision
 import UniformTypeIdentifiers
 import UIKit
 
+private enum ImportedExerciseMatcher {
+    static func key(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .joined(separator: " ")
+    }
+
+    static func find(_ name: String, in library: [Exercise]) -> Exercise? {
+        let target = key(name)
+        guard !target.isEmpty else { return nil }
+        return library.first { key($0.name) == target }
+    }
+}
+
 struct RoutineImportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -46,12 +60,24 @@ struct RoutineImportView: View {
         } catch { self.error = error.localizedDescription }
     }
     private func save(_ routines: [ParsedRoutine]) {
+        var exercisesByName: [String: Exercise] = [:]
+        for exercise in library {
+            let key = ImportedExerciseMatcher.key(exercise.name)
+            if !key.isEmpty && exercisesByName[key] == nil { exercisesByName[key] = exercise }
+        }
         for parsedRoutine in routines {
             let routine = Routine(name: parsedRoutine.name, weekday: parsedRoutine.weekday == 0 ? defaultWeekday : parsedRoutine.weekday)
             context.insert(routine)
             for (index, item) in parsedRoutine.exercises.enumerated() {
-                let exercise = library.first(where: { $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame }) ?? Exercise(name: item.name, kind: item.kind)
-                if exercise.modelContext == nil { context.insert(exercise) }
+                let key = ImportedExerciseMatcher.key(item.name)
+                let exercise: Exercise
+                if let existing = exercisesByName[key] {
+                    exercise = existing
+                } else {
+                    exercise = Exercise(name: item.name, kind: item.kind, repetitions: item.repetitions, duration: item.duration)
+                    context.insert(exercise)
+                    exercisesByName[key] = exercise
+                }
                 let link = RoutineExercise(exercise: exercise, order: index, sets: item.sets, repetitions: item.repetitions, duration: item.duration)
                 link.routine = routine; routine.items.append(link); context.insert(link)
             }
@@ -68,11 +94,20 @@ private struct ImportPreviewView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Exercise mapping") {
+                    Text("Review the names below, then tap Save. RepFlow will link matching exercises from your library and create a library exercise for each new name.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    LabeledContent("Library matches", value: "\(matchedExerciseCount)")
+                    LabeledContent("New exercises to create", value: "\(newExerciseCount)")
+                }
                 ForEach($routines) { $routine in
                     Section { TextField("Workout name", text: $routine.name); Picker("Day", selection: $routine.weekday) { ForEach(1...7, id: \.self) { Text(Calendar.current.weekdaySymbols[$0 - 1]).tag($0) } }
                         ForEach($routine.exercises) { $exercise in
+                            let matchedExercise = ImportedExerciseMatcher.find(exercise.name, in: library) != nil
                             VStack(alignment: .leading, spacing: 8) {
                                 TextField("Exercise", text: $exercise.name)
+                                Label(matchedExercise ? "Matched to exercise library" : "New exercise — created on Save", systemImage: matchedExercise ? "checkmark.circle.fill" : "plus.circle")
+                                    .font(.caption).foregroundStyle(matchedExercise ? Color.mint : Color.secondary)
                                 Picker("Type", selection: $exercise.kind) { ForEach(ExerciseKind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                                 Stepper("Sets · \(exercise.sets)", value: $exercise.sets, in: 1...20)
                                 if exercise.kind == .timed { Stepper("Duration · \(exercise.duration)s", value: $exercise.duration, in: 1...3600, step: 5) }
@@ -83,5 +118,15 @@ private struct ImportPreviewView: View {
                 }
             }.navigationTitle("Review Import").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { save(routines) } }; ToolbarItem(placement: .topBarLeading) { EditButton() } }
         }
+    }
+    private var matchedExerciseCount: Int {
+        Set(routines.flatMap(\.exercises).map { ImportedExerciseMatcher.key($0.name) }.filter { key in
+            !key.isEmpty && library.contains { ImportedExerciseMatcher.key($0.name) == key }
+        }).count
+    }
+    private var newExerciseCount: Int {
+        Set(routines.flatMap(\.exercises).map { ImportedExerciseMatcher.key($0.name) }.filter { key in
+            !key.isEmpty && !library.contains { ImportedExerciseMatcher.key($0.name) == key }
+        }).count
     }
 }

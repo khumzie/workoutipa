@@ -3,7 +3,7 @@ import Foundation
 enum RoutineParser {
     private static let weekdays: [String: Int] = ["sunday": 1, "monday": 2, "tuesday": 3, "wednesday": 4, "thursday": 5, "friday": 6, "saturday": 7]
     private static let timedWords = ["plank", "wall sit", "dead hang", "hold", "stretch", "hollow body"]
-    private static let pattern = #"(?i)(\d+)\s*(?:sets?\s*)?(?:x|of)\s*(\d+)\s*(seconds?|secs?|s|minutes?|mins?|min)?\b"#
+    private static let pattern = #"(?i)(\d+)\s*(?:sets?\s*)?(?:x|×|of)\s*(\d+)\s*(seconds?|secs?|s|minutes?|mins?|min)?\b"#
 
     static func parse(_ text: String, defaultWeekday: Int? = nil) -> [ParsedRoutine] {
         var groups: [(String, Int, [String])] = []
@@ -33,7 +33,7 @@ enum RoutineParser {
         let sets = Int(values[0]) ?? 3
         let amount = Int(values[1]) ?? 10
         let unit = values[2]
-        let exerciseName = ns.substring(to: match.range.location).trimmingCharacters(in: CharacterSet(charactersIn: " :-\t"))
+        let exerciseName = ns.substring(to: match.range.location).trimmingCharacters(in: CharacterSet(charactersIn: " :-\t()[]{}"))
         guard !exerciseName.isEmpty else { return nil }
         let timed = !unit.isEmpty || timedWords.contains(where: { exerciseName.lowercased().contains($0) })
         let duration = unit.lowercased().hasPrefix("m") ? amount * 60 : amount
