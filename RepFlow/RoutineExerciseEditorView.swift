@@ -44,6 +44,12 @@ struct RoutineExerciseEditorView: View {
     }
 }
 
+struct PendingVideoTrim: Identifiable {
+    let id = UUID()
+    let filename: String
+    let duration: Double
+}
+
 struct VideoTrimSheet: View {
     @Environment(\.dismiss) private var dismiss
     let filename: String

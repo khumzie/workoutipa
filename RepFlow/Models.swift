@@ -40,6 +40,62 @@ enum ExerciseNameMatcher {
     }
 }
 
+enum ProgressSex: String, Codable, CaseIterable, Identifiable {
+    case man = "Man"
+    case woman = "Woman"
+    var id: String { rawValue }
+}
+
+enum ProgressPhotoKind: String, Codable, CaseIterable, Identifiable {
+    case body = "Full body"
+    case face = "Face"
+    case arms = "Arms"
+    case legs = "Legs"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self { case .body: return "figure.stand"; case .face: return "face.smiling"; case .arms: return "figure.arms.open"; case .legs: return "figure.walk" }
+    }
+}
+
+@Model
+final class ProgressProfile {
+    var id: UUID
+    var heightCm: Double
+    var targetWeightKg: Double
+    var sexRaw: String
+    var createdAt: Date
+    var sex: ProgressSex { get { ProgressSex(rawValue: sexRaw) ?? .woman } set { sexRaw = newValue.rawValue } }
+
+    init(heightCm: Double, targetWeightKg: Double, sex: ProgressSex) {
+        id = UUID(); self.heightCm = heightCm; self.targetWeightKg = targetWeightKg
+        sexRaw = sex.rawValue; createdAt = .now
+    }
+}
+
+@Model
+final class DailyProgressEntry {
+    var id: UUID
+    var day: Date
+    var weightKg: Double?
+    var bodyPhotoFilename: String?
+    var facePhotoFilename: String?
+    var armsPhotoFilename: String?
+    var legsPhotoFilename: String?
+
+    init(day: Date, weightKg: Double? = nil) {
+        id = UUID(); self.day = Calendar.current.startOfDay(for: day); self.weightKg = weightKg
+        bodyPhotoFilename = nil; facePhotoFilename = nil; armsPhotoFilename = nil; legsPhotoFilename = nil
+    }
+
+    func photoFilename(for kind: ProgressPhotoKind) -> String? {
+        switch kind { case .body: return bodyPhotoFilename; case .face: return facePhotoFilename; case .arms: return armsPhotoFilename; case .legs: return legsPhotoFilename }
+    }
+
+    func setPhotoFilename(_ filename: String?, for kind: ProgressPhotoKind) {
+        switch kind { case .body: bodyPhotoFilename = filename; case .face: facePhotoFilename = filename; case .arms: armsPhotoFilename = filename; case .legs: legsPhotoFilename = filename }
+    }
+}
+
 @Model
 final class Routine {
     var id: UUID

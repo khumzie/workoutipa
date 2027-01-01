@@ -17,9 +17,7 @@ struct RoutineEditorView: View {
     @State private var photoVideo: PhotosPickerItem?
     @State private var showingVideoPhotos = false
     @State private var showingVideoFiles = false
-    @State private var stagedVideoFilename: String?
-    @State private var stagedVideoDuration = 0.0
-    @State private var showingVideoTrim = false
+    @State private var pendingVideoTrim: PendingVideoTrim?
     @State private var videoError: String?
     private let existing: Routine?
     init(routine: Routine? = nil, weekday: Int = Calendar.current.component(.weekday, from: .now)) {
@@ -47,10 +45,10 @@ struct RoutineEditorView: View {
                 .photosPicker(isPresented: $showingVideoPhotos, selection: $photoVideo, matching: .videos)
                 .onChange(of: photoVideo) { _, selection in if let selection { Task { await importRoutinePhoto(selection) } } }
                 .fileImporter(isPresented: $showingVideoFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importRoutineFile(result) }
-                .sheet(isPresented: $showingVideoTrim) {
-                    if let stagedVideoFilename, stagedVideoDuration > 0.2 {
-                        VideoTrimSheet(filename: stagedVideoFilename, duration: stagedVideoDuration, onSave: saveRoutineVideoTrim, onCancel: discardRoutineVideo)
-                    } else { ContentUnavailableView("Video unavailable", systemImage: "video.slash") }
+                .sheet(item: $pendingVideoTrim) { request in
+                    VideoTrimSheet(filename: request.filename, duration: request.duration,
+                        onSave: { start, end in saveRoutineVideoTrim(filename: request.filename, start: start, end: end) },
+                        onCancel: { discardRoutineVideo(filename: request.filename) })
                 }
                 .alert("Video import", isPresented: Binding(get: { videoError != nil }, set: { if !$0 { videoError = nil } })) {
                     Button("OK", role: .cancel) { videoError = nil }
@@ -78,26 +76,26 @@ struct RoutineEditorView: View {
         guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
         do {
             let duration = try await VideoStorageManager.duration(of: url)
-            stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+            pendingVideoTrim = PendingVideoTrim(filename: filename, duration: duration)
         } catch { VideoStorageManager.delete(filename); throw error }
     }
 
-    private func saveRoutineVideoTrim(start: Double, end: Double) {
-        guard let stagedVideoFilename, let exercise = selectedVideoExercise else { return }
+    private func saveRoutineVideoTrim(filename: String, start: Double, end: Double) {
+        guard let exercise = selectedVideoExercise else { return }
         Task { @MainActor in
             do {
-                let trimmed = try await VideoStorageManager.trimVideo(filename: stagedVideoFilename, start: start, end: end)
+                let trimmed = try await VideoStorageManager.trimVideo(filename: filename, start: start, end: end)
                 exercise.videoFilename = trimmed
                 try context.save()
-                VideoStorageManager.delete(stagedVideoFilename)
-                self.stagedVideoFilename = nil; selectedVideoExercise = nil; showingVideoTrim = false
+                VideoStorageManager.delete(filename)
+                pendingVideoTrim = nil; selectedVideoExercise = nil
             } catch { videoError = error.localizedDescription }
         }
     }
 
-    private func discardRoutineVideo() {
-        if let stagedVideoFilename { VideoStorageManager.delete(stagedVideoFilename) }
-        stagedVideoFilename = nil; selectedVideoExercise = nil; showingVideoTrim = false
+    private func discardRoutineVideo(filename: String) {
+        VideoStorageManager.delete(filename)
+        pendingVideoTrim = nil; selectedVideoExercise = nil
     }
     private func create(_ name: String, _ kind: ExerciseKind) {
         let cleaned = ExerciseNameMatcher.cleaned(name)

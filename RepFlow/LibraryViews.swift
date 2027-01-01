@@ -18,9 +18,7 @@ struct ExerciseLibraryView: View {
     @State private var videoToRemove: Exercise?
     @State private var previewExercise: Exercise?
     @State private var showTutorial = false
-    @State private var stagedVideoFilename: String?
-    @State private var stagedVideoDuration = 0.0
-    @State private var showingVideoTrim = false
+    @State private var pendingVideoTrim: PendingVideoTrim?
     private var filtered: [Exercise] { exercises.filter { ExerciseNameMatcher.matches(query, name: $0.name, category: $0.category) } }
     var body: some View {
         NavigationStack {
@@ -43,10 +41,10 @@ struct ExerciseLibraryView: View {
                 .sheet(isPresented: $showTutorial) { AddExerciseTutorialView { showTutorial = false; showCreate = true } }
                 .sheet(item: $editingExercise) { exercise in ExerciseFormView(exercise: exercise, onSave: { _ in }) }
                 .sheet(item: $previewExercise) { exercise in if let url = VideoStorageManager.url(for: exercise.videoFilename) { VideoPreviewView(url: url, title: exercise.name) } else { ContentUnavailableView("Video unavailable", systemImage: "video.slash") } }
-                .sheet(isPresented: $showingVideoTrim) {
-                    if let stagedVideoFilename, stagedVideoDuration > 0.2 {
-                        VideoTrimSheet(filename: stagedVideoFilename, duration: stagedVideoDuration, onSave: saveLibraryVideoTrim, onCancel: discardLibraryStagedVideo)
-                    } else { ContentUnavailableView("Video unavailable", systemImage: "video.slash") }
+                .sheet(item: $pendingVideoTrim) { request in
+                    VideoTrimSheet(filename: request.filename, duration: request.duration,
+                        onSave: { start, end in saveLibraryVideoTrim(filename: request.filename, start: start, end: end) },
+                        onCancel: { discardLibraryStagedVideo(filename: request.filename) })
                 }
                 .confirmationDialog("Remove this imported video?", isPresented: Binding(get: { videoToRemove != nil }, set: { if !$0 { videoToRemove = nil } }), titleVisibility: .visible) { Button("Remove video", role: .destructive) { removeVideo() }; Button("Cancel", role: .cancel) { videoToRemove = nil } } message: { Text("This deletes RepFlow's stored copy. It does not affect the original in Photos or Files.") }
                 .alert("Video import", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) { Button("OK", role: .cancel) { alert = nil } } message: { Text(alert ?? "") }
@@ -75,28 +73,28 @@ struct ExerciseLibraryView: View {
         guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
         do {
             let duration = try await VideoStorageManager.duration(of: url)
-            stagedVideoFilename = filename; stagedVideoDuration = duration; showingVideoTrim = true
+            pendingVideoTrim = PendingVideoTrim(filename: filename, duration: duration)
         } catch { VideoStorageManager.delete(filename); throw error }
     }
 
-    private func saveLibraryVideoTrim(start: Double, end: Double) {
-        guard let stagedVideoFilename, let exercise = selectedExercise else { return }
+    private func saveLibraryVideoTrim(filename: String, start: Double, end: Double) {
+        guard let exercise = selectedExercise else { return }
         Task { @MainActor in
             do {
-                let trimmed = try await VideoStorageManager.trimVideo(filename: stagedVideoFilename, start: start, end: end)
+                let trimmed = try await VideoStorageManager.trimVideo(filename: filename, start: start, end: end)
                 let previous = exercise.videoFilename
                 exercise.videoFilename = trimmed
                 try context.save()
                 if previous != nil && !exercises.contains(where: { $0.id != exercise.id && $0.videoFilename == previous }) { VideoStorageManager.delete(previous) }
-                VideoStorageManager.delete(stagedVideoFilename)
-                self.stagedVideoFilename = nil; selectedExercise = nil; showingVideoTrim = false
+                VideoStorageManager.delete(filename)
+                pendingVideoTrim = nil; selectedExercise = nil
             } catch { alert = error.localizedDescription }
         }
     }
 
-    private func discardLibraryStagedVideo() {
-        if let stagedVideoFilename { VideoStorageManager.delete(stagedVideoFilename) }
-        stagedVideoFilename = nil; selectedExercise = nil; showingVideoTrim = false
+    private func discardLibraryStagedVideo(filename: String) {
+        VideoStorageManager.delete(filename)
+        pendingVideoTrim = nil; selectedExercise = nil
     }
 
     private func normalizeAndMergeExercises() {
@@ -185,9 +183,7 @@ private struct ExerciseFormView: View {
     @State private var showingPhotosPicker = false
     @State private var importingFiles = false
     @State private var videoError: String?
-    @State private var stagedVideoFilename: String?
-    @State private var stagedVideoDuration = 0.0
-    @State private var showingVideoTrim = false
+    @State private var pendingVideoTrim: PendingVideoTrim?
     init(exercise: Exercise? = nil, onSave: @escaping (Exercise) -> Void) {
         let value = exercise ?? Exercise(name: "", category: "Custom")
         _exercise = Bindable(wrappedValue: value); self.onSave = onSave
@@ -232,10 +228,10 @@ private struct ExerciseFormView: View {
             .photosPicker(isPresented: $showingPhotosPicker, selection: $photoItems, maxSelectionCount: 1, matching: .videos)
             .onChange(of: photoItems) { _, items in if !items.isEmpty { Task { await importPhotos(items) } } }
             .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importFiles(result) }
-            .sheet(isPresented: $showingVideoTrim) {
-                if let stagedVideoFilename, stagedVideoDuration > 0.2 {
-                    VideoTrimSheet(filename: stagedVideoFilename, duration: stagedVideoDuration, onSave: saveVideoTrim, onCancel: discardStagedVideo)
-                } else { ContentUnavailableView("Video unavailable", systemImage: "video.slash") }
+            .sheet(item: $pendingVideoTrim) { request in
+                VideoTrimSheet(filename: request.filename, duration: request.duration,
+                    onSave: { start, end in saveVideoTrim(filename: request.filename, start: start, end: end) },
+                    onCancel: { discardStagedVideo(filename: request.filename) })
             }
             .alert("Video import", isPresented: Binding(get: { videoError != nil }, set: { if !$0 { videoError = nil } })) { Button("OK", role: .cancel) { videoError = nil } } message: { Text(videoError ?? "") }
         }
@@ -257,25 +253,24 @@ private struct ExerciseFormView: View {
         guard let url = VideoStorageManager.url(for: filename) else { throw VideoStorageError.copyFailed }
         do {
             let seconds = try await VideoStorageManager.duration(of: url)
-            stagedVideoFilename = filename; stagedVideoDuration = seconds; showingVideoTrim = true
+            pendingVideoTrim = PendingVideoTrim(filename: filename, duration: seconds)
         } catch { VideoStorageManager.delete(filename); throw error }
     }
 
-    private func saveVideoTrim(start: Double, end: Double) {
-        guard let stagedVideoFilename else { return }
+    private func saveVideoTrim(filename: String, start: Double, end: Double) {
         Task { @MainActor in
             do {
-                let trimmed = try await VideoStorageManager.trimVideo(filename: stagedVideoFilename, start: start, end: end)
+                let trimmed = try await VideoStorageManager.trimVideo(filename: filename, start: start, end: end)
                 videoFilename = trimmed
-                VideoStorageManager.delete(stagedVideoFilename)
-                self.stagedVideoFilename = nil; showingVideoTrim = false
+                VideoStorageManager.delete(filename)
+                pendingVideoTrim = nil
             } catch { videoError = error.localizedDescription }
         }
     }
 
-    private func discardStagedVideo() {
-        if let stagedVideoFilename { VideoStorageManager.delete(stagedVideoFilename) }
-        stagedVideoFilename = nil; showingVideoTrim = false
+    private func discardStagedVideo(filename: String) {
+        VideoStorageManager.delete(filename)
+        pendingVideoTrim = nil
     }
 }
 
@@ -298,6 +293,8 @@ struct SettingsView: View {
     @Query private var routines: [Routine]
     @Query private var exercises: [Exercise]
     @Query private var sessions: [WorkoutSession]
+    @Query private var progressProfiles: [ProgressProfile]
+    @Query private var progressEntries: [DailyProgressEntry]
     @State private var exportURL: URL?
     @State private var showExporter = false
     @State private var showImporter = false
@@ -305,13 +302,14 @@ struct SettingsView: View {
     var body: some View { NavigationStack { Form {
         Section("Workout") { Toggle("Auto-start exercise timers", isOn: $autoStartTimers); Toggle("Auto-complete when timer ends", isOn: $autoAdvanceTimer); Stepper("Default rest · \(Int(defaultRest))s", value: $defaultRest, in: 0...300, step: 15) }
         Section("Local video storage") { LabeledContent("Imported videos", value: VideoStorageManager.formatted(VideoStorageManager.totalSize())); Text("Videos are copied to RepFlow’s Application Support folder and playback never depends on the original Photos item.").font(.footnote).foregroundStyle(.secondary) }
-        Section("Backup") { Button { makeBackup() } label: { Label("Export full backup", systemImage: "square.and.arrow.up") }; Button { showImporter = true } label: { Label("Restore from backup", systemImage: "square.and.arrow.down") }; Text("A backup includes routines, exercises, sessions, settings, and imported video files. Large video libraries create large JSON files.").font(.footnote).foregroundStyle(.secondary) }
+        Section("Backup") { Button { makeBackup() } label: { Label("Export full backup", systemImage: "square.and.arrow.up") }; Button { showImporter = true } label: { Label("Restore from backup", systemImage: "square.and.arrow.down") }; Text("A backup includes routines, exercises, sessions, daily weight and progress photos, settings, and imported videos. Large media libraries create large JSON files.").font(.footnote).foregroundStyle(.secondary) }
         Section("About") { LabeledContent("RepFlow", value: "Offline workout companion"); LabeledContent("Data", value: "Stored on this device") }
     }.navigationTitle("Settings").fileExporter(isPresented: $showExporter, document: exportURL.map { JSONExportDocument(url: $0) }, contentType: .json, defaultFilename: "RepFlow-Backup") { result in if case .failure(let error) = result { message = error.localizedDescription } }.fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in restore(result) }.alert("Backup", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } } message: { Text(message ?? "") } } }
     private func makeBackup() {
         do {
             let videos = try VideoStorageManager.backupFiles().map { BackupVideo(filename: $0.0, contents: $0.1) }
-            let data = try JSONEncoder().encode(BackupEnvelope(routines: routines.map(BackupRoutine.init), exercises: exercises.map(BackupExercise.init), sessions: sessions.map(BackupSession.init), videos: videos, autoStartTimers: autoStartTimers, autoAdvanceTimer: autoAdvanceTimer, defaultRest: defaultRest))
+            let progressPhotos = try ProgressPhotoStorage.backupFiles().map { BackupProgressPhoto(filename: $0.0, contents: $0.1) }
+            let data = try JSONEncoder().encode(BackupEnvelope(routines: routines.map(BackupRoutine.init), exercises: exercises.map(BackupExercise.init), sessions: sessions.map(BackupSession.init), videos: videos, autoStartTimers: autoStartTimers, autoAdvanceTimer: autoAdvanceTimer, defaultRest: defaultRest, progressProfiles: progressProfiles.map(BackupProgressProfile.init), progressEntries: progressEntries.map(BackupDailyProgress.init), progressPhotos: progressPhotos))
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("RepFlow-Backup.json"); try data.write(to: url); exportURL = url; showExporter = true
         } catch { message = error.localizedDescription }
     }
@@ -320,10 +318,21 @@ struct SettingsView: View {
             let url = try result.get(); let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let backup = try JSONDecoder().decode(BackupEnvelope.self, from: Data(contentsOf: url))
             for video in backup.videos { try VideoStorageManager.importBackupFile(filename: video.filename, data: video.contents) }
+            for photo in backup.progressPhotos ?? [] { try ProgressPhotoStorage.importBackupFile(filename: photo.filename, data: photo.contents) }
             var exerciseByID: [UUID: Exercise] = [:]
             for value in backup.exercises { let exercise = Exercise(name: value.name, category: value.category, kind: ExerciseKind(rawValue: value.kind) ?? .repetitions, repetitions: value.repetitions, duration: value.duration, rest: value.rest, equipment: value.equipment, description: value.description, videoFilename: value.videoFilename); exercise.id = value.id; context.insert(exercise); exerciseByID[value.id] = exercise }
             for value in backup.routines { let routine = Routine(name: value.name, weekday: value.weekday, isRestDay: value.isRestDay); routine.id = value.id; context.insert(routine); for entry in value.items { guard let exercise = exerciseByID[entry.exerciseID] else { continue }; let item = RoutineExercise(exercise: exercise, order: entry.order, sets: entry.sets, repetitions: entry.repetitions, duration: entry.duration, rest: entry.rest); item.id = entry.id; item.routine = routine; routine.items.append(item); context.insert(item) } }
             for value in backup.sessions { context.insert(WorkoutSession(routineName: value.name, startedAt: value.startedAt, endedAt: value.endedAt, completedSets: value.completedSets, completedExercises: value.completedExercises, skippedExercises: value.skipped, repetitions: value.repetitions)) }
+            for value in backup.progressProfiles ?? [] {
+                let profile = ProgressProfile(heightCm: value.heightCm, targetWeightKg: value.targetWeightKg, sex: ProgressSex(rawValue: value.sex) ?? .woman)
+                profile.id = value.id; context.insert(profile)
+            }
+            for value in backup.progressEntries ?? [] {
+                let entry = DailyProgressEntry(day: value.day, weightKg: value.weightKg)
+                entry.id = value.id; entry.bodyPhotoFilename = value.bodyPhotoFilename; entry.facePhotoFilename = value.facePhotoFilename
+                entry.armsPhotoFilename = value.armsPhotoFilename; entry.legsPhotoFilename = value.legsPhotoFilename
+                context.insert(entry)
+            }
             autoStartTimers = backup.autoStartTimers; autoAdvanceTimer = backup.autoAdvanceTimer; defaultRest = backup.defaultRest; try context.save(); message = "Backup restored. Existing records were kept; restore adds a second copy of each record."
         } catch { message = "Could not restore backup: \(error.localizedDescription)" }
     }
@@ -337,8 +346,11 @@ private struct JSONExportDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: try Data(contentsOf: url)) }
 }
 
-private struct BackupEnvelope: Codable { var routines: [BackupRoutine]; var exercises: [BackupExercise]; var sessions: [BackupSession]; var videos: [BackupVideo]; var autoStartTimers: Bool; var autoAdvanceTimer: Bool; var defaultRest: Double }
+private struct BackupEnvelope: Codable { var routines: [BackupRoutine]; var exercises: [BackupExercise]; var sessions: [BackupSession]; var videos: [BackupVideo]; var autoStartTimers: Bool; var autoAdvanceTimer: Bool; var defaultRest: Double; var progressProfiles: [BackupProgressProfile]? = nil; var progressEntries: [BackupDailyProgress]? = nil; var progressPhotos: [BackupProgressPhoto]? = nil }
 private struct BackupVideo: Codable { var filename: String; var contents: Data }
+private struct BackupProgressPhoto: Codable { var filename: String; var contents: Data }
+private struct BackupProgressProfile: Codable { var id: UUID; var heightCm: Double; var targetWeightKg: Double; var sex: String; init(_ profile: ProgressProfile) { id = profile.id; heightCm = profile.heightCm; targetWeightKg = profile.targetWeightKg; sex = profile.sexRaw } }
+private struct BackupDailyProgress: Codable { var id: UUID; var day: Date; var weightKg: Double?; var bodyPhotoFilename: String?; var facePhotoFilename: String?; var armsPhotoFilename: String?; var legsPhotoFilename: String?; init(_ entry: DailyProgressEntry) { id = entry.id; day = entry.day; weightKg = entry.weightKg; bodyPhotoFilename = entry.bodyPhotoFilename; facePhotoFilename = entry.facePhotoFilename; armsPhotoFilename = entry.armsPhotoFilename; legsPhotoFilename = entry.legsPhotoFilename } }
 private struct BackupExercise: Codable { var id: UUID; var name: String; var category: String; var kind: String; var repetitions: Int; var duration: Int; var rest: Int; var equipment: String; var description: String; var videoFilename: String?; init(_ e: Exercise) { id=e.id; name=e.name; category=e.category; kind=e.kindRaw; repetitions=e.defaultRepetitions; duration=e.defaultDuration; rest=e.defaultRest; equipment=e.equipment; description=e.descriptionText; videoFilename=e.videoFilename } }
 private struct BackupRoutine: Codable { var id: UUID; var name: String; var weekday: Int; var isRestDay: Bool; var items: [BackupItem]; init(_ r: Routine) { id=r.id; name=r.name; weekday=r.weekday; isRestDay=r.isRestDay; items=r.items.sorted(by: {$0.order < $1.order}).map(BackupItem.init) } }
 private struct BackupItem: Codable { var id: UUID; var exerciseID: UUID; var order: Int; var sets: Int; var repetitions: Int; var duration: Int; var rest: Int; init(_ i: RoutineExercise) { id=i.id; exerciseID=i.exercise?.id ?? UUID(); order=i.order; sets=i.sets; repetitions=i.repetitions; duration=i.duration; rest=i.rest } }

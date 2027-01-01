@@ -9,7 +9,8 @@ struct ContentView: View {
             ScheduleView().tabItem { Label("Schedule", systemImage: "calendar") }.tag(1)
             ExerciseLibraryView().tabItem { Label("Exercises", systemImage: "dumbbell.fill") }.tag(2)
             HistoryView().tabItem { Label("History", systemImage: "chart.bar.fill") }.tag(3)
-            SettingsView().tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(4)
+            ProgressTrackingView().tabItem { Label("Progress", systemImage: "chart.xyaxis.line") }.tag(4)
+            SettingsView().tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(5)
         }.tint(.mint)
     }
 }
