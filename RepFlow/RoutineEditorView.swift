@@ -33,7 +33,11 @@ struct RoutineEditorView: View {
         }
     }
     private func add(_ exercise: Exercise) { items.append(RoutineExercise(exercise: exercise, order: items.count)) }
-    private func create(_ name: String, _ kind: ExerciseKind) { let exercise = Exercise(name: name, kind: kind); context.insert(exercise); add(exercise) }
+    private func create(_ name: String, _ kind: ExerciseKind) {
+        let cleaned = ExerciseNameMatcher.cleaned(name)
+        if let match = library.first(where: { ExerciseNameMatcher.key($0.name) == ExerciseNameMatcher.key(cleaned) }) { add(match); return }
+        let exercise = Exercise(name: cleaned, kind: kind); context.insert(exercise); add(exercise)
+    }
     private func save() {
         let target = existing ?? Routine(name: name, weekday: weekday, isRestDay: isRestDay)
         if existing == nil { context.insert(target) }
@@ -52,13 +56,21 @@ private struct AddExerciseSheet: View {
     @State private var createMode = false
     @State private var name = ""
     @State private var kind: ExerciseKind = .repetitions
+    @State private var query = ""
+    private var filteredLibrary: [Exercise] {
+        var seen = Set<String>()
+        return library.filter { exercise in
+            ExerciseNameMatcher.matches(query, name: exercise.name, category: exercise.category) &&
+            seen.insert(ExerciseNameMatcher.key(exercise.name)).inserted
+        }
+    }
     var body: some View {
         NavigationStack {
             List {
                 if createMode { Section("New exercise") { TextField("Exercise name", text: $name); Picker("Type", selection: $kind) { ForEach(ExerciseKind.allCases) { Text($0.rawValue).tag($0) } }; Button("Create and add") { onCreate(name, kind); dismiss() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } }
-                Section("Exercise library") { ForEach(library) { exercise in Button { onSelect(exercise); dismiss() } label: { Label(exercise.name, systemImage: exercise.kind == .timed ? "timer" : "repeat").foregroundStyle(.primary) } } }
+                Section("Exercise library") { ForEach(filteredLibrary) { exercise in Button { onSelect(exercise); dismiss() } label: { Label(exercise.name, systemImage: exercise.kind == .timed ? "timer" : "repeat").foregroundStyle(.primary) } } }
                 Button { createMode.toggle() } label: { Label(createMode ? "Choose from library" : "Create a new exercise", systemImage: "plus") }
-            }.navigationTitle("Add Exercise").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }.navigationTitle("Add Exercise").searchable(text: $query, prompt: "Find an exercise").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }

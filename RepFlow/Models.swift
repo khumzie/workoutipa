@@ -7,6 +7,39 @@ enum ExerciseKind: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum ExerciseNameMatcher {
+    static func cleaned(_ name: String) -> String {
+        let pattern = #"^\s*(?:(?:[-*•◦▪‣]+)\s*|\d+\s*[.)]\s*)+"#
+        let value = name.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func tokens(_ name: String) -> [String] {
+        cleaned(name)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map { token in
+                switch token {
+                case "dumbell", "dumbbells", "dumbells", "db": return "dumbbell"
+                default: return String(token)
+                }
+            }
+    }
+
+    static func key(_ name: String) -> String { tokens(name).sorted().joined(separator: " ") }
+
+    static func matches(_ query: String, name: String, category: String) -> Bool {
+        let wanted = tokens(query)
+        guard !wanted.isEmpty else { return true }
+        let available = tokens(name + " " + category)
+        return wanted.allSatisfy { word in
+            available.contains { candidate in
+                candidate == word || (word.count >= 3 && candidate.hasPrefix(word)) || (candidate.count >= 3 && word.hasPrefix(candidate))
+            }
+        }
+    }
+}
+
 @Model
 final class Routine {
     var id: UUID

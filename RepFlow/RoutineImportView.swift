@@ -74,7 +74,7 @@ struct RoutineImportView: View {
                 if let existing = exercisesByName[key] {
                     exercise = existing
                 } else {
-                    exercise = Exercise(name: item.name, kind: item.kind, repetitions: item.repetitions, duration: item.duration)
+                    exercise = Exercise(name: ExerciseNameMatcher.cleaned(item.name), kind: item.kind, repetitions: item.repetitions, duration: item.duration)
                     context.insert(exercise)
                     exercisesByName[key] = exercise
                 }

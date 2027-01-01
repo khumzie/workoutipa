@@ -4,13 +4,6 @@ import PhotosUI
 import AVKit
 import UniformTypeIdentifiers
 
-private struct PickedVideo: Transferable {
-    let url: URL
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .movie) { received in PickedVideo(url: received.file) }
-    }
-}
-
 struct ExerciseLibraryView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Exercise.name) private var exercises: [Exercise]
@@ -25,7 +18,7 @@ struct ExerciseLibraryView: View {
     @State private var videoToRemove: Exercise?
     @State private var previewExercise: Exercise?
     @State private var showTutorial = false
-    private var filtered: [Exercise] { exercises.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.category.localizedCaseInsensitiveContains(query) } }
+    private var filtered: [Exercise] { exercises.filter { ExerciseNameMatcher.matches(query, name: $0.name, category: $0.category) } }
     var body: some View {
         NavigationStack {
             List {
@@ -39,7 +32,7 @@ struct ExerciseLibraryView: View {
                     }.padding(.vertical, 4)
                 }
                 Section("Video storage") { HStack { Label("Stored on this device", systemImage: "internaldrive"); Spacer(); Text(VideoStorageManager.formatted(VideoStorageManager.totalSize())).foregroundStyle(.secondary) }; Text("After saving an exercise, use its … menu to attach a demonstration from Photos or Files.").font(.footnote).foregroundStyle(.secondary) }
-            }.navigationTitle("Exercises").searchable(text: $query, prompt: "Find an exercise").toolbar { ToolbarItem(placement: .topBarLeading) { Button { showTutorial = true } label: { Image(systemName: "questionmark.circle").foregroundStyle(.mint) }.accessibilityLabel("How to add an exercise") }; ToolbarItem(placement: .topBarTrailing) { Button { showCreate = true } label: { Image(systemName: "plus.circle.fill").foregroundStyle(.mint) }.accessibilityLabel("Add exercise") } }
+            }.navigationTitle("Exercises").searchable(text: $query, prompt: "Find an exercise").onAppear(perform: normalizeAndMergeExercises).toolbar { ToolbarItem(placement: .topBarLeading) { Button { showTutorial = true } label: { Image(systemName: "questionmark.circle").foregroundStyle(.mint) }.accessibilityLabel("How to add an exercise") }; ToolbarItem(placement: .topBarTrailing) { Button { showCreate = true } label: { Image(systemName: "plus.circle.fill").foregroundStyle(.mint) }.accessibilityLabel("Add exercise") } }
                 .photosPicker(isPresented: $showingPhotosPicker, selection: $photoItems, maxSelectionCount: 1, matching: .videos)
                 .onChange(of: photoItems) { _, items in if !items.isEmpty { Task { await importPhotos(items) } } }
                 .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie], allowsMultipleSelection: false) { result in importFiles(result) }
@@ -65,6 +58,21 @@ struct ExerciseLibraryView: View {
         exercise.videoFilename = nil
         if !exercises.contains(where: { $0.id != exercise.id && $0.videoFilename == filename }) { VideoStorageManager.delete(filename) }
         try? context.save(); videoToRemove = nil
+    }
+
+    private func normalizeAndMergeExercises() {
+        var canonicalByKey: [String: Exercise] = [:]
+        for exercise in exercises {
+            let cleaned = ExerciseNameMatcher.cleaned(exercise.name)
+            if cleaned != exercise.name { exercise.name = cleaned }
+            let key = ExerciseNameMatcher.key(cleaned)
+            guard !key.isEmpty else { continue }
+            guard let canonical = canonicalByKey[key] else { canonicalByKey[key] = exercise; continue }
+            if canonical.videoFilename == nil { canonical.videoFilename = exercise.videoFilename }
+            for use in Array(exercise.routineUses) { use.exercise = canonical }
+            context.delete(exercise)
+        }
+        try? context.save()
     }
 }
 
@@ -172,7 +180,7 @@ private struct ExerciseFormView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        exercise.name = name; exercise.category = category; exercise.kind = kind
+                        exercise.name = ExerciseNameMatcher.cleaned(name); exercise.category = category; exercise.kind = kind
                         exercise.defaultRepetitions = reps; exercise.defaultDuration = duration; exercise.defaultRest = rest
                         exercise.equipment = equipment; exercise.descriptionText = description; exercise.videoFilename = videoFilename
                         onSave(exercise); dismiss()

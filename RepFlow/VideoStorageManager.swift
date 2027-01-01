@@ -1,11 +1,20 @@
 import Foundation
 import AVFoundation
 import Combine
+import CoreTransferable
+import UniformTypeIdentifiers
 
 enum VideoStorageError: LocalizedError {
-    case supportDirectoryUnavailable, copyFailed
+    case supportDirectoryUnavailable, copyFailed, trimFailed
     var errorDescription: String? {
-        switch self { case .supportDirectoryUnavailable: return "App support storage is unavailable."; case .copyFailed: return "The video could not be copied into RepFlow storage." }
+        switch self { case .supportDirectoryUnavailable: return "App support storage is unavailable."; case .copyFailed: return "The video could not be copied into RepFlow storage."; case .trimFailed: return "The selected video segment could not be exported." }
+    }
+}
+
+struct PickedVideo: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in PickedVideo(url: received.file) }
     }
 }
 
@@ -29,6 +38,34 @@ enum VideoStorageManager {
         catch { throw VideoStorageError.copyFailed }
         guard FileManager.default.fileExists(atPath: destination.path) else { throw VideoStorageError.copyFailed }
         return name
+    }
+
+    @discardableResult static func trimVideo(filename: String, start: Double, end: Double) async throws -> String {
+        guard let source = url(for: filename) else { throw VideoStorageError.copyFailed }
+        let asset = AVURLAsset(url: source)
+        let duration = CMTimeGetSeconds(asset.duration)
+        guard duration.isFinite, start >= 0, end > start, end <= duration + 0.05,
+              let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+            throw VideoStorageError.trimFailed
+        }
+        let outputName = "\(UUID().uuidString).mov"
+        let outputURL = try directory().appendingPathComponent(outputName)
+        exporter.outputURL = outputURL
+        exporter.outputFileType = .mov
+        exporter.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
+                                         end: CMTime(seconds: min(end, duration), preferredTimescale: 600))
+        exporter.shouldOptimizeForNetworkUse = false
+        try await withCheckedThrowingContinuation { continuation in
+            exporter.exportAsynchronously {
+                if exporter.status == .completed {
+                    continuation.resume()
+                } else {
+                    try? FileManager.default.removeItem(at: outputURL)
+                    continuation.resume(throwing: exporter.error ?? VideoStorageError.trimFailed)
+                }
+            }
+        }
+        return outputName
     }
 
     static func importBackupFile(filename: String, data: Data) throws {
