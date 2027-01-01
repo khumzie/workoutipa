@@ -95,7 +95,7 @@ struct VideoTrimSheet: View {
                             .tint(.mint)
                             .onChange(of: start) { _, value in
                                 if value >= end - 0.1 { end = min(duration, value + 0.1) }
-                                preview.setRange(start: value, end: end)
+                                preview.setRange(start: value, end: end, repositionToStart: true)
                             }
                     }
                     VStack(alignment: .leading) {
@@ -158,10 +158,10 @@ private final class TrimPreviewController: ObservableObject {
         }
     }
 
-    func setRange(start: Double, end: Double) {
+    func setRange(start: Double, end: Double, repositionToStart: Bool = false) {
         self.start = start
         self.end = end
-        if currentTime < start || currentTime > end { seek(to: start) }
+        if repositionToStart || currentTime < start || currentTime > end { seek(to: start) }
     }
 
     func seek(to value: Double) {
